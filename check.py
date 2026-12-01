@@ -77,7 +77,9 @@ def main():
         since = now - datetime.timedelta(hours=3)
     since = max(since, now - datetime.timedelta(hours=6))
     edge = now - datetime.timedelta(minutes=LAG_MIN)
-    rows = gateway('rows', since=since.strftime('%Y-%m-%d %H:%M:%S'), tail=400)
+    # tail = rows scanned from the bottom of EACH tab. The New Year offer tab reports ~1,040 rows (its checkbox
+    # column runs down to row 1000) while its data is near the top, so 400 missed every offer sign-up (01/12/2026).
+    rows = gateway('rows', since=since.strftime('%Y-%m-%d %H:%M:%S'), tail=1500)
     ready = []
     for r in rows:
         ts = parse_ts(r[0] if r else '')
