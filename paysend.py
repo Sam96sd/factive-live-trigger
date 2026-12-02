@@ -10,6 +10,8 @@ with two plain messages that use the first name:
              → factive_paylist_acct_m / _f («شفت إنك سويت حساب بموقعنا وما كملت اشتراكك…»).
 Skipped: paid since, deleted/test accounts, no phone, US numbers (+1, Meta blocks marketing there),
 and Latin names we cannot write in Arabic (names_ar.json) — those stay for customer service in «لم يكمل الدفع».
+Gender (02/12/2026): most new accounts have none → gender.resolve() (dashboard, then the waitlist sign-up with the
+same phone, then the Arabic first name). Still unknown → not sent automatically (staff list only).
 One message of each kind per person per KEEP_DAYS (7) days.
 
 State: .paysend-state.json = {hmac(kind:client_id): sent_at}, kept between runs in the Actions cache (never committed).
@@ -24,6 +26,7 @@ import os, sys, json, re, hmac, hashlib, datetime, urllib.request, urllib.error
 from pathlib import Path
 
 import paylist as P            # login(), pages(), when(), digits(), is_test(), first_name()
+import gender as G             # resolve(): dashboard → waitlist by phone → first name
 
 TRIED_MIN = int(os.environ.get('PAYSEND_TRIED_MIN', '35'))
 ACCT_MIN = int(os.environ.get('PAYSEND_ACCT_MIN', '60'))
@@ -168,8 +171,9 @@ def main():
         if lo <= P.when(c.get('created_at')) <= hi and not by.get(cid):
             todo.append(('acct', cid, c))
 
-    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'us', 'noname', 'off', 'sent', 'failed')}
+    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'us', 'nogender', 'noname', 'off', 'sent', 'failed')}
     per = {'tried': 0, 'acct': 0}
+    gsrc = {'dash': 0, 'waitlist': 0, 'name': 0, 'unknown': 0}
     for kind, cid, c in todo:
         n['due'] += 1
         m = mark(kind, cid)
@@ -182,7 +186,12 @@ def main():
             n['nophone'] += 1; continue
         if ph.startswith('1') and len(ph) == 11:
             n['us'] += 1; continue
-        female = str((c.get('personal_info') or {}).get('gender') or '').lower() == 'female'
+        # gender: dashboard → waitlist sign-up with this phone → Arabic first name; unknown → staff only (Samer 02/12)
+        g, src = G.resolve(c, arabic_first(c, False))
+        gsrc[src] += 1
+        if not g:
+            n['nogender'] += 1; continue
+        female = g == 'F'
         fn = arabic_first(c, female)
         if not fn:
             n['noname'] += 1; continue
@@ -198,6 +207,9 @@ def main():
     save_state(st)
     print('switches: tried=%s acct=%s' % (on('tried'), on('acct')))
     print('tried already reminded by the dashboard:', n_old)
+    print('gender from: ' + ' · '.join(f'{k}: {v}' for k, v in gsrc.items()))
+    if DRY:
+        print('waitlist numbers with a gender (lookup check):', len(G.waitlist()))
     print(' · '.join(f'{k}: {v}' for k, v in n.items()) + f' · tried: {per["tried"]} · acct: {per["acct"]}'
           + (' (dry run: would send)' if DRY else ''))
     return 1 if n['failed'] else 0

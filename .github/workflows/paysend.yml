@@ -40,6 +40,7 @@ jobs:
         env:
           DASH_EMAIL: ${{ secrets.DASH_EMAIL }}
           DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
+          GATEWAY_URL: ${{ secrets.GATEWAY_URL }}
           GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
           GB_API_KEY: ${{ secrets.GB_API_KEY }}
           GB_API_SECRET: ${{ secrets.GB_API_SECRET }}

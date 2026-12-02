@@ -14,6 +14,8 @@ Secrets: GATEWAY_URL, GATEWAY_KEY, DASH_EMAIL, DASH_PASSWORD. Standard library o
 """
 import os, sys, json, re, datetime, urllib.request, urllib.parse, urllib.error, time
 
+import gender as G
+
 API = 'https://api.factive.app/api'
 KEEP_DAYS = int(os.environ.get('PAYLIST_DAYS', '3'))
 WAIT_MIN = int(os.environ.get('PAYLIST_WAIT_MIN', '45'))
@@ -121,8 +123,10 @@ def main():
         if len(ph) < 8:
             n_nophone += 1; continue
         pi = c.get('personal_info') or {}
-        female = str(pi.get('gender') or '').lower() == 'female'      # gender missing on most new accounts → masculine text
         fn = first_name(c)
+        # gender missing on many new accounts → waitlist by phone, then the first name (gender.py, Samer 02/12)
+        g, _src = G.resolve(c, fn)
+        female = g == 'F'
         unpaid = [s for s in mine if s.get('payment_status') != 'Paid']
         if unpaid:
             s = max(unpaid, key=lambda s: when(s.get('created_at')))
@@ -131,6 +135,8 @@ def main():
         else:
             status = 'سوّى حساب فقط — لم يصل لصفحة الدفع'
         notes = []
+        if not g:
+            notes.append('⚠️ الجنس غير معروف — تأكد قبل الإرسال (الرسالة بصيغة المذكر)')
         if any(s.get('whatsapp_payment_reminder_sent_at') for s in unpaid):
             notes.append('وصله تذكير دفع تلقائي من النظام')
         signed = when(c.get('created_at')).astimezone(KW).strftime('%d/%m %H:%M')
