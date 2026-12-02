@@ -102,9 +102,10 @@ def resolve(client, first_ar):
         return ('F' if g == 'female' else 'M'), 'dash'
     l8 = re.sub(r'\D', '', str(client.get('mobile_number') or ''))[-8:]
     w = waitlist().get(l8) if len(l8) == 8 else None
-    if w:
-        return w, 'waitlist'
     n = by_name(first_ar)
+    # a clear name wins over a wrong form answer (men sometimes tick «أنثى» by mistake — same rule as run_daily.py)
+    if w and (not n or n == w):
+        return w, 'waitlist'
     if n:
         return n, 'name'
     return None, 'unknown'
