@@ -113,6 +113,7 @@ def main():
     for s in subs:
         by.setdefault(str(s.get('client_id')), []).append(s)
     rows, n_paid, n_test, n_nophone = [], 0, 0, 0
+    gsrc = {}
     for c in sorted(clients, key=lambda c: when(c.get('created_at')), reverse=True):
         if is_test(c):
             n_test += 1; continue
@@ -125,7 +126,8 @@ def main():
         pi = c.get('personal_info') or {}
         fn = first_name(c)
         # gender missing on many new accounts → waitlist by phone, then the first name (gender.py, Samer 02/12)
-        g, _src = G.resolve(c, fn)
+        g, src = G.resolve(c, fn)
+        gsrc[src] = gsrc.get(src, 0) + 1
         female = g == 'F'
         unpaid = [s for s in mine if s.get('payment_status') != 'Paid']
         if unpaid:
@@ -150,6 +152,7 @@ def main():
     if not rows:
         rows = [['لا يوجد أحد حالياً', '', '', '', '', '', '', 'لا يوجد أحد لم يكمل الدفع الآن — افتح الرابط لاحقاً', '']]
     print(f'accounts in window: {len(clients)} · paid: {n_paid} · test/deleted: {n_test} · no phone: {n_nophone} · on the list: {len(rows) if rows[0][2] else 0}')
+    print('gender from: ' + ' · '.join(f'{k}: {v}' for k, v in sorted(gsrc.items())))
     if DRY:
         print('dry run: nothing uploaded'); return 0
     spec = {'name': TAB, 'rows': [head] + rows, 'widths': [20, 28, 15, 26, 10, 12, 30, 70, 36]}
