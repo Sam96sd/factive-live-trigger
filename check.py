@@ -15,7 +15,7 @@ import os, sys, json, re, time, datetime, urllib.request, urllib.parse
 
 PRIVATE_REPO = 'Sam96sd/factive-daily-cloud'
 WORKFLOW = 'daily.yml'
-LAG_MIN = 10          # give the person time to press the WhatsApp button themselves
+LAG_MIN = 5           # give the person time to press the WhatsApp button themselves (10 until 03/12/2026, Samer)
 GAP_MIN = 20          # at most one private run per 20 minutes (its minutes are limited)
 KW = datetime.timezone(datetime.timedelta(hours=3))
 
@@ -68,7 +68,7 @@ def main():
     if runs and now - iso(runs[0]['created_at']) < datetime.timedelta(minutes=GAP_MIN):
         print(f'last private run started less than {GAP_MIN} min ago — next check'); return 0
     # dry runs never move the private cursor, so they don't count. The private run-name carries the slot:
-    # live runs take rows at least 10 min old at their start, the 09:00/14:00/20:00 batches 30 min.
+    # live runs take rows at least LAG_MIN (5) min old at their start, the 09:00/14:00/20:00 batches 30 min.
     ok = [r for r in runs if r.get('conclusion') == 'success' and 'dry run' not in (r.get('display_title') or '')]
     if ok:
         lag = LAG_MIN if '(live' in (ok[0].get('display_title') or '') else 30
