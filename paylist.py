@@ -180,6 +180,13 @@ def main():
     if j.get('error'):
         print('upload failed'); return 1
     print('upload ok')
+    # «مواعيد» tab colours + «باقي (يوم)» (AlMarzooq's hourly refreshStatus, now in the gateway since 07/12/2026)
+    try:
+        q = urllib.parse.urlencode({'key': os.environ['GATEWAY_KEY'], 'mode': 'mawaeed_refresh'})
+        st, txt = http(os.environ['GATEWAY_URL'] + '?' + q, timeout=120)
+        print('mawaeed refresh ' + ('ok' if '"ok":true' in txt.replace(' ', '') else 'failed'))
+    except Exception as ex:
+        print('mawaeed refresh failed:', type(ex).__name__)
     return 0
 
 
