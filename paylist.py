@@ -41,7 +41,17 @@ def http(url, data=None, headers=None, timeout=90):
         return r.status, r.read().decode('utf-8')
 
 
+KEY_TOKEN = 'api-key'   # 2026-12-07: read-only dashboard API key (X-API-Key, secret FACTIVE_API_KEY)
+_FB = {'tok': None}       # admin-login token, only if the key is refused
+
+
 def login():
+    if os.environ.get('FACTIVE_API_KEY', '').strip():
+        return KEY_TOKEN
+    return password_login()
+
+
+def password_login():
     body = json.dumps({'email': os.environ['DASH_EMAIL'], 'password': os.environ['DASH_PASSWORD'], 'role': 'admin'}).encode()
     st, txt = http(API + '/auth/login', body, {'Content-Type': 'application/json'})
     j = json.loads(txt)
@@ -57,9 +67,16 @@ def pages(tok, path, stop_before):
     while pn <= 40:
         for attempt in range(4):
             try:
-                st, txt = http(f'{API}/{path}?page_size=200&page_number={pn}', headers={'Authorization': 'Bearer ' + tok})
+                use_key = tok == KEY_TOKEN and not _FB['tok']
+                h = {'X-API-Key': os.environ['FACTIVE_API_KEY'].strip()} if use_key else {'Authorization': 'Bearer ' + (_FB['tok'] or tok)}
+                st, txt = http(f'{API}/{path}?page_size=200&page_number={pn}', headers=h)
                 break
             except urllib.error.HTTPError as e:
+                if use_key and e.code in (401, 403):
+                    print(f'API key refused ({e.code}) - falling back to the admin login', flush=True)
+                    _FB['tok'] = password_login(); continue
+                if e.code == 429 and use_key and attempt < 3:
+                    time.sleep(min(int(e.headers.get('x-ratelimit-reset') or 15), 60) + 1); continue
                 if e.code in (429, 500, 502, 503, 521) and attempt < 3:
                     time.sleep(3 * (attempt + 1)); continue
                 raise

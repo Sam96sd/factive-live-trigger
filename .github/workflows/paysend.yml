@@ -40,6 +40,7 @@ jobs:
         env:
           DASH_EMAIL: ${{ secrets.DASH_EMAIL }}
           DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
+          FACTIVE_API_KEY: ${{ secrets.FACTIVE_API_KEY }}   # 2026-12-07: read-only key; password = fallback
           GATEWAY_URL: ${{ secrets.GATEWAY_URL }}
           GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
           GB_API_KEY: ${{ secrets.GB_API_KEY }}

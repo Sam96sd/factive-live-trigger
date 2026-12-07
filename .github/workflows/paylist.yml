@@ -32,5 +32,6 @@ jobs:
           GATEWAY_KEY: ${{ secrets.GATEWAY_KEY }}
           DASH_EMAIL: ${{ secrets.DASH_EMAIL }}
           DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
+          FACTIVE_API_KEY: ${{ secrets.FACTIVE_API_KEY }}   # 2026-12-07: read-only key; password = fallback
         run: |
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then python3 paylist.py --dry-run; else python3 paylist.py; fi
