@@ -15,6 +15,7 @@ Secrets: GATEWAY_URL, GATEWAY_KEY, DASH_EMAIL, DASH_PASSWORD. Standard library o
 import os, sys, json, re, datetime, urllib.request, urllib.parse, urllib.error, time
 
 import gender as G
+import junk as J            # same fake name / number rules as the daily list (10/12/2026)
 
 API = 'https://api.factive.app/api'
 KEEP_DAYS = int(os.environ.get('PAYLIST_DAYS', '3'))
@@ -129,7 +130,7 @@ def main():
     by = {}
     for s in subs:
         by.setdefault(str(s.get('client_id')), []).append(s)
-    rows, n_paid, n_test, n_nophone = [], 0, 0, 0
+    rows, n_paid, n_test, n_nophone, n_junk = [], 0, 0, 0, 0
     gsrc = {}
     for c in sorted(clients, key=lambda c: when(c.get('created_at')), reverse=True):
         if is_test(c):
@@ -140,6 +141,8 @@ def main():
         ph = digits(c.get('mobile_number'))
         if len(ph) < 8:
             n_nophone += 1; continue
+        if J.is_junk(c.get('full_name') or c.get('first_name'), ph):   # fake name or number → never on the staff list
+            n_junk += 1; continue
         pi = c.get('personal_info') or {}
         fn = first_name(c)
         # gender missing on many new accounts → waitlist by phone, then the first name (gender.py, Samer 02/12)
@@ -168,7 +171,7 @@ def main():
             f'ملاحظات (آخر تحديث {stamp})']
     if not rows:
         rows = [['لا يوجد أحد حالياً', '', '', '', '', '', '', 'لا يوجد أحد لم يكمل الدفع الآن — افتح الرابط لاحقاً', '']]
-    print(f'accounts in window: {len(clients)} · paid: {n_paid} · test/deleted: {n_test} · no phone: {n_nophone} · on the list: {len(rows) if rows[0][2] else 0}')
+    print(f'accounts in window: {len(clients)} · paid: {n_paid} · test/deleted: {n_test} · no phone: {n_nophone} · fake: {n_junk} · on the list: {len(rows) if rows[0][2] else 0}')
     print('gender from: ' + ' · '.join(f'{k}: {v}' for k, v in sorted(gsrc.items())))
     if DRY:
         print('dry run: nothing uploaded'); return 0

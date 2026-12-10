@@ -27,6 +27,7 @@ from pathlib import Path
 
 import paylist as P            # login(), pages(), when(), digits(), is_test(), first_name()
 import gender as G             # resolve(): dashboard → waitlist by phone → first name
+import junk as J               # fake name / number rules of the daily list (10/12/2026)
 
 TRIED_MIN = int(os.environ.get('PAYSEND_TRIED_MIN', '35'))
 ACCT_MIN = int(os.environ.get('PAYSEND_ACCT_MIN', '60'))
@@ -171,7 +172,7 @@ def main():
         if lo <= P.when(c.get('created_at')) <= hi and not by.get(cid):
             todo.append(('acct', cid, c))
 
-    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'us', 'nogender', 'noname', 'off', 'sent', 'failed')}
+    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'fake', 'us', 'nogender', 'noname', 'off', 'sent', 'failed')}
     per = {'tried': 0, 'acct': 0}
     gsrc = {'dash': 0, 'waitlist': 0, 'name': 0, 'unknown': 0}
     for kind, cid, c in todo:
@@ -184,6 +185,8 @@ def main():
         ph = P.digits(c.get('mobile_number'))
         if len(ph) < 8:
             n['nophone'] += 1; continue
+        if J.is_junk(c.get('full_name') or c.get('first_name'), ph):   # fake name or number → no WhatsApp (Samer 10/12)
+            n['fake'] += 1; continue
         if ph.startswith('1') and len(ph) == 11:
             n['us'] += 1; continue
         # gender: dashboard → waitlist sign-up with this phone → Arabic first name; unknown → staff only (Samer 02/12)
