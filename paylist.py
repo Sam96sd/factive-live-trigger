@@ -6,7 +6,8 @@ Every 2 hours (cron-job.org → workflow_dispatch; GitHub cron as backup) this r
 (PAYLIST_ID in the gateway's Code.gs) through the private sheet gateway (mode=upload, target=paylist):
   • who: dashboard accounts created in the last KEEP_DAYS (3) days, at least WAIT_MIN (45) minutes ago (after the dashboard's own reminder, sent 31–40 min after a payment attempt),
          with NO Paid subscription. Deleted and test accounts are skipped. Whoever pays drops out at the next run.
-  • columns (مِرسال فاكتيف format): name, wa.me, phone, email, country, signed up, status, ready message, notes.
+  • columns (مِرسال فاكتيف format): name, wa.me, phone, email, country, signed up, status, ready message, notes,
+    «جالابوكس» (16/12/2026): ردّ = he wrote to us on Gallabox / وصلته وما ردّ = paysend's message went out / ما وصلته.
   • message: asks what problem they hit, so they reply (text approved by Samer 26/11/2026).
 
 PRIVACY: this repository and its logs are public. This script prints counts only — never a name, phone or e-mail.
@@ -101,6 +102,44 @@ def digits(s):
     return re.sub(r'\D', '', str(s or ''))
 
 
+# ----------------------------------------------------------------------------- «جالابوكس» column (Samer 16/12/2026)
+GB_REPLIED, GB_SENT, GB_NONE = 'جالابوكس: ردّ', 'جالابوكس: وصلته وما ردّ', 'جالابوكس: ما وصلته'
+
+
+def gateway_rows(mode, days):
+    q = urllib.parse.urlencode({'key': os.environ['GATEWAY_KEY'], 'mode': mode, 'days': days})
+    st, txt = http(os.environ['GATEWAY_URL'] + '?' + q, timeout=120)
+    j = json.loads(txt)
+    if j.get('error'):
+        raise RuntimeError(mode + ': ' + str(j['error'])[:40])
+    return j.get('rows') or []
+
+
+def gb_state(days):
+    """last 8 digits → {'rep': newest Gallabox message FROM him, 'sent': newest paysend message, 'st': its status}.
+    Replies = the Gallabox webhook tab; PaySent = what paysend.py recorded through the gateway."""
+    m = {}
+    for r in gateway_rows('replies', days):
+        k, t = digits(r[1])[-8:], when(r[0])
+        if len(k) == 8 and t > m.setdefault(k, {}).get('rep', when(None)):
+            m[k]['rep'] = t
+    for r in gateway_rows('paysent', days):
+        k, t = digits(r[1])[-8:], when(r[0])
+        if len(k) == 8 and t > m.setdefault(k, {}).get('sent', when(None)):
+            m[k]['sent'], m[k]['st'] = t, str(r[3] if len(r) > 3 else '').lower()
+    return m
+
+
+def gb_label(m, phone, since):
+    """ردّ: he wrote to us since `since`; وصلته وما ردّ: our automatic message went out since then and did not fail."""
+    x = m.get(digits(phone)[-8:]) or {}
+    if x.get('rep') and x['rep'] >= since:
+        return GB_REPLIED
+    if x.get('sent') and x['sent'] >= since and x.get('st') != 'failed':
+        return GB_SENT
+    return GB_NONE
+
+
 def is_test(c):
     e = str(c.get('email') or '').lower()
     return c.get('is_deleted') or 'test' in e or e.endswith('@factive.app')
@@ -131,6 +170,11 @@ def main():
     for s in subs:
         by.setdefault(str(s.get('client_id')), []).append(s)
     rows, n_paid, n_test, n_nophone, n_junk = [], 0, 0, 0, 0
+    try:
+        gbm = gb_state(KEEP_DAYS + 2)
+    except Exception as ex:
+        print('gallabox state unavailable:', type(ex).__name__); gbm = None
+    n_gb = {}
     gsrc = {}
     for c in sorted(clients, key=lambda c: when(c.get('created_at')), reverse=True):
         if is_test(c):
@@ -154,28 +198,31 @@ def main():
             s = max(unpaid, key=lambda s: when(s.get('created_at')))
             months = s.get('duration_months')
             status = f"وصل للدفع ولم يكمل ({s.get('payment_status')})" + (f' — باقة {months} شهور' if months else '')
+            ref = when(s.get('created_at'))
         else:
             status = 'سوّى حساب فقط — لم يصل لصفحة الدفع'
+            ref = when(c.get('created_at'))
+        gb = gb_label(gbm, ph, ref - datetime.timedelta(days=1)) if gbm is not None else ''
+        n_gb[gb] = n_gb.get(gb, 0) + 1
         notes = []
         if not g:
             notes.append('⚠️ الجنس غير معروف — تأكد قبل الإرسال (الرسالة بصيغة المذكر)')
-        if any(s.get('whatsapp_payment_reminder_sent_at') for s in unpaid):
-            notes.append('وصله تذكير دفع تلقائي من النظام')
         signed = when(c.get('created_at')).astimezone(KW).strftime('%d/%m %H:%M')
         country = pi.get('country_of_residence') or ''
         rows.append([c.get('full_name') or fn, 'https://wa.me/' + ph, ph, c.get('email') or '',
                      COUNTRY.get(str(country).strip().upper(), country), signed, status,
-                     (MSG_F if female else MSG_M).format(fn=fn), ' · '.join(notes)])
+                     (MSG_F if female else MSG_M).format(fn=fn), ' · '.join(notes), gb])
     stamp = now.astimezone(KW).strftime('%d/%m %H:%M')
     head = ['الاسم', 'رابط واتساب', 'الرقم', 'الإيميل', 'الدولة', 'وقت التسجيل', 'الحالة', 'الرسالة الجاهزة',
-            f'ملاحظات (آخر تحديث {stamp})']
+            f'ملاحظات (آخر تحديث {stamp})', 'جالابوكس']
     if not rows:
-        rows = [['لا يوجد أحد حالياً', '', '', '', '', '', '', 'لا يوجد أحد لم يكمل الدفع الآن — افتح الرابط لاحقاً', '']]
+        rows = [['لا يوجد أحد حالياً', '', '', '', '', '', '', 'لا يوجد أحد لم يكمل الدفع الآن — افتح الرابط لاحقاً', '', '']]
     print(f'accounts in window: {len(clients)} · paid: {n_paid} · test/deleted: {n_test} · no phone: {n_nophone} · fake: {n_junk} · on the list: {len(rows) if rows[0][2] else 0}')
     print('gender from: ' + ' · '.join(f'{k}: {v}' for k, v in sorted(gsrc.items())))
+    print('gallabox: replied %d · sent %d · none %d' % (n_gb.get(GB_REPLIED, 0), n_gb.get(GB_SENT, 0), n_gb.get(GB_NONE, 0)))
     if DRY:
         print('dry run: nothing uploaded'); return 0
-    spec = {'name': TAB, 'rows': [head] + rows, 'widths': [20, 28, 15, 26, 10, 12, 30, 70, 36]}
+    spec = {'name': TAB, 'rows': [head] + rows, 'widths': [20, 28, 15, 26, 10, 12, 30, 70, 36, 24]}
     body = json.dumps({'target': 'paylist', 'sheets': [spec]}, ensure_ascii=False).encode('utf-8')
     q = urllib.parse.urlencode({'key': os.environ['GATEWAY_KEY'], 'mode': 'upload'})
     st, txt = http(os.environ['GATEWAY_URL'] + '?' + q, body, {'Content-Type': 'application/json'}, timeout=180)

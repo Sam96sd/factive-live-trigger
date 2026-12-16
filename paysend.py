@@ -22,7 +22,7 @@ PRIVACY: this repository and its logs are public. Prints counts only — never a
 Secrets: DASH_EMAIL, DASH_PASSWORD, GATEWAY_KEY, GB_API_KEY, GB_API_SECRET, GB_CHANNEL_ID.
 Switches (repo variables): PAYSEND_TRIED, PAYSEND_ACCT ('1' = send). Standard library only.
 """
-import os, sys, json, re, hmac, hashlib, datetime, urllib.request, urllib.error
+import os, sys, json, re, hmac, hashlib, datetime, urllib.request, urllib.parse, urllib.error
 from pathlib import Path
 
 import paylist as P            # login(), pages(), when(), digits(), is_test(), first_name()
@@ -122,16 +122,97 @@ def gb_send(tpl, name, phone, fn):
                                           'Content-Type': 'application/json'}, method='POST')
     try:
         with urllib.request.urlopen(req, timeout=45) as r:
-            return r.status in (200, 201, 202)
+            ok = r.status in (200, 201, 202)
+            try:
+                j = json.loads(r.read().decode('utf-8') or '{}')
+            except Exception:
+                j = {}
+            return ok, str(j.get('id') or ''), str(j.get('status') or 'accepted').lower()
     except urllib.error.HTTPError as e:
         print('gallabox http', e.code)            # status code only
-        return False
+        return False, '', ''
+
+
+# ----------------------------------------------------------------------------- PaySent (Samer 16/12/2026)
+# Every automatic message is recorded through the gateway (tab PaySent: time, last 8 digits, kind, status, Gallabox id),
+# so the staff lists («💳 لم يكمل الدفع» and «مواعيد اليوم») can write جالابوكس: ردّ / وصلته وما ردّ / ما وصلته.
+FINAL = ('delivered', 'read', 'failed')
+
+
+def iso(t):
+    return t.astimezone(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def gw_post_paysent(rows):
+    if not rows or DRY:
+        return 0
+    body = json.dumps({'rows': rows}, ensure_ascii=False).encode('utf-8')
+    q = urllib.parse.urlencode({'key': os.environ['GATEWAY_KEY'], 'mode': 'paysent'})
+    st, txt = P.http(os.environ['GATEWAY_URL'] + '?' + q, body, {'Content-Type': 'application/json'}, timeout=120)
+    j = json.loads(txt) if txt.strip().startswith('{') else {'error': 'non-json'}
+    if j.get('error'):
+        print('paysent record failed'); return 0
+    return int(j.get('added', 0)) + int(j.get('updated', 0))
+
+
+def gb_status(gid):
+    """Gallabox delivery status of one message, or None if this API key may not read it."""
+    acc = os.environ.get('GB_ACCOUNT_ID', '').strip()
+    if not acc:
+        return None
+    req = urllib.request.Request(f'{GB_API}/accounts/{acc}/messages/{gid}/status',
+                                 headers={'apiKey': os.environ['GB_API_KEY'], 'apiSecret': os.environ['GB_API_SECRET']})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return str(json.loads(r.read().decode('utf-8') or '{}').get('status') or '').lower() or 'unknown'
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return None
+        return 'unknown'
+
+
+def refresh_statuses(now):
+    """Re-read the status of the last 2 days' messages that are not final yet (at most 40 per run)."""
+    try:
+        rows = P.gateway_rows('paysent', 2)
+    except Exception as ex:
+        print('paysent read failed:', type(ex).__name__); return []
+    out, n = [], 0
+    for r in rows:
+        if len(r) < 5 or not r[4] or str(r[3]).lower() in FINAL or P.when(r[0]) > now - datetime.timedelta(minutes=2):
+            continue
+        if n >= 40:
+            break
+        st = gb_status(r[4]); n += 1
+        if st is None:
+            print('gallabox status: not readable with this key (GB_ACCOUNT_ID missing or no access)'); break
+        if st != str(r[3]).lower():
+            out.append([r[0], r[1], r[2], st, r[4]])
+    return out
+
+
+def backfill(now, st):
+    """One-off (workflow input backfill): record the sends of the last KEEP_DAYS days that are only in the state file
+    (HMAC keys) — matched back to the dashboard's clients/subscriptions. Status unknown → 'accepted'."""
+    tok = P.login(); since = now - datetime.timedelta(days=KEEP_DAYS + 1)
+    clients = P.pages(tok, 'clients', since); subs = P.pages(tok, 'subscriptions', since)
+    phone = {str(c.get('_id')): P.digits(c.get('mobile_number')) for c in clients}
+    for s in subs:
+        ci = s.get('client_info') or {}
+        phone.setdefault(str(s.get('client_id')), P.digits(ci.get('mobile_number')))
+    rows = []
+    for cid, ph in phone.items():
+        for kind in ('tried', 'acct'):
+            t = st.get(mark(kind, cid))
+            if t and len(ph) >= 8:
+                rows.append([iso(P.when(t)), ph, kind, 'accepted', ''])
+    return rows
 
 
 # ----------------------------------------------------------------------------- main
 def self_test():
     """--test-self: send the «account only» men's template once to Samer's own number (secret PAYSEND_TEST_PHONE)."""
-    ok = gb_send(TPL[('acct', 'M')], 'SAMER SAAD', P.digits(os.environ['PAYSEND_TEST_PHONE']), 'سامر')
+    ok = gb_send(TPL[('acct', 'M')], 'SAMER SAAD', P.digits(os.environ['PAYSEND_TEST_PHONE']), 'سامر')[0]
     print('test send:', 'accepted' if ok else 'FAILED')
     return 0 if ok else 1
 
@@ -173,6 +254,7 @@ def main():
             todo.append(('acct', cid, c))
 
     n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'fake', 'us', 'nogender', 'noname', 'off', 'sent', 'failed')}
+    log = []                                      # PaySent rows of this run
     per = {'tried': 0, 'acct': 0}
     gsrc = {'dash': 0, 'waitlist': 0, 'name': 0, 'unknown': 0}
     for kind, cid, c in todo:
@@ -202,12 +284,22 @@ def main():
             per[kind] += 1; continue
         if not on(kind):
             n['off'] += 1; continue
-        if gb_send(TPL[(kind, 'F' if female else 'M')], c.get('full_name') or fn, ph, fn):
+        ok, gid, gst = gb_send(TPL[(kind, 'F' if female else 'M')], c.get('full_name') or fn, ph, fn)
+        if ok:
             st[m] = now.isoformat(); save_state(st)        # saved after every send, so a crash can't cause a repeat
             n['sent'] += 1; per[kind] += 1
+            log.append([iso(now), ph, kind, gst or 'accepted', gid])
         else:
             n['failed'] += 1
     save_state(st)
+    if not DRY:
+        upd = refresh_statuses(now)
+        bf = backfill(now, st) if '--backfill' in sys.argv else []
+        try:
+            rec = gw_post_paysent(log + upd + bf)
+        except Exception as ex:
+            rec = 0; print('paysent record failed:', type(ex).__name__)
+        print('paysent recorded: new %d · status updates %d · backfill %d · gateway rows touched %d' % (len(log), len(upd), len(bf), rec))
     print('switches: tried=%s acct=%s' % (on('tried'), on('acct')))
     print('tried already reminded by the dashboard:', n_old)
     print('gender from: ' + ' · '.join(f'{k}: {v}' for k, v in gsrc.items()))
