@@ -1,6 +1,6 @@
 name: Paysend (automatic WhatsApp to accounts that did not pay)
 
-# Samer 26/11/2026: «حاول يدفع» ~35 min after an unpaid payment attempt, «سوّى حساب فقط» 60 min after the account.
+# Samer 26/11/2026 (16/12: 35 → 15 min): «حاول يدفع» ~15 min after an unpaid payment attempt, «سوّى حساب فقط» 60 min after the account.
 # Main trigger: cron-job.org → workflow_dispatch every 10 minutes. The GitHub cron is only a backup.
 # Repeats are impossible: every send is recorded (as an HMAC) in .paysend-state.json, kept in the Actions cache.
 on:
@@ -54,6 +54,8 @@ jobs:
           PAYSEND_TRIED: ${{ vars.PAYSEND_TRIED }}
           PAYSEND_ACCT: ${{ vars.PAYSEND_ACCT }}
           PAYSEND_OLD_OFF: ${{ vars.PAYSEND_OLD_OFF }}
+          PAYSEND_HOT: ${{ vars.PAYSEND_HOT }}               # 16/12: e-mail CS when a chatting person tries to pay
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}                  # starts hot-pay.yml in the private repo
           PAYSEND_TEST_PHONE: ${{ secrets.PAYSEND_TEST_PHONE }}
         run: |
           if [ "${{ github.event.inputs.test_self }}" = "true" ]; then python3 paysend.py --test-self

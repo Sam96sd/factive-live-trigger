@@ -64,6 +64,14 @@ def by_name(first_ar):
 
 
 _WAIT = None
+_WNAME = {}
+
+
+def waitlist_names():
+    """{last8: name written in the waitlist / offer sign-up} (newest row wins) — 16/12: Arabic name for paysend
+    when the dashboard has only a Latin one."""
+    waitlist()
+    return _WNAME
 
 
 def waitlist():
@@ -87,6 +95,8 @@ def waitlist():
         if not row or len(row) < 3:
             continue
         l8 = re.sub(r'\D', '', str(row[2]))[-8:]
+        if len(l8) == 8 and str(row[1]).strip():
+            _WNAME[l8] = str(row[1]).strip()
         cells = {str(x).strip() for x in row}
         g = 'F' if ({'أنثى', 'انثى', 'أنثي', 'انثي'} & cells) else ('M' if 'ذكر' in cells else None)
         if len(l8) == 8 and g:

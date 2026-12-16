@@ -4,12 +4,16 @@ Automatic WhatsApp (Gallabox) to new accounts that did not pay — Samer 26/11/2
 
 Replaces the dashboard's own reminder (Gallabox templates pending_payment_male/female, full Latin name, two buttons)
 with two plain messages that use the first name:
-  • TRIED  — a subscription that is not Paid (Pending/Canceled/Expired), ~TRIED_MIN (35) min after it was created
+  • TRIED  — a subscription that is not Paid (Pending/Canceled/Expired), ~TRIED_MIN (15; 35 until 16/12) min after it was created
              → factive_paylist_tried_m / _f («شفت إنك حاولت تشترك وما اكتملت عملية الدفع…»).
   • ACCT   — an account with no subscription at all, ACCT_MIN (60) min after it was created
              → factive_paylist_acct_m / _f («شفت إنك سويت حساب بموقعنا وما كملت اشتراكك…»).
-Skipped: paid since, deleted/test accounts, no phone, US numbers (+1, Meta blocks marketing there),
-and Latin names we cannot write in Arabic (names_ar.json) — those stay for customer service in «لم يكمل الدفع».
+Skipped: paid since, deleted/test accounts, no phone, US numbers (+1, Meta blocks marketing there).
+First name (16/12, Samer): Arabic from the dashboard / names_ar.json → else the Arabic name of the waitlist / offer
+sign-up with the same phone → else the Latin first name as written («Magdi»). Until 16/12 a Latin name got nothing.
+HOT (16/12, Samer): a payment attempt by someone who wrote to us on Gallabox in the HOT_REPLY_H (24) hours before it →
+one e-mail to customer service within ~HOT_MIN-15 min (private repo workflow hot-pay.yml, CS_MAIL_TO), so they carry on
+in the open Gallabox chat. Once per person per 7 days. Switch: repo variable PAYSEND_HOT ('1').
 Gender (02/12/2026): most new accounts have none → gender.resolve() (dashboard, then the waitlist sign-up with the
 same phone, then the Arabic first name). Still unknown → not sent automatically (staff list only).
 One message of each kind per person per KEEP_DAYS (7) days.
@@ -29,10 +33,15 @@ import paylist as P            # login(), pages(), when(), digits(), is_test(), 
 import gender as G             # resolve(): dashboard → waitlist by phone → first name
 import junk as J               # fake name / number rules of the daily list (10/12/2026)
 
-TRIED_MIN = int(os.environ.get('PAYSEND_TRIED_MIN', '35'))
+TRIED_MIN = int(os.environ.get('PAYSEND_TRIED_MIN', '15'))   # 16/12 (Samer): 35 → 15
 ACCT_MIN = int(os.environ.get('PAYSEND_ACCT_MIN', '60'))
 WINDOW_MIN = int(os.environ.get('PAYSEND_WINDOW_MIN', '120'))
 KEEP_DAYS = 7
+HOT_MIN = int(os.environ.get('PAYSEND_HOT_MIN', '5'))        # give a payment in progress 5 min before alerting
+HOT_WINDOW_MIN = 120
+HOT_REPLY_H = 24
+PRIVATE_REPO, HOT_WF = 'Sam96sd/factive-daily-cloud', 'hot-pay.yml'
+KW = datetime.timezone(datetime.timedelta(hours=3))
 # When the dashboard's old reminder templates were deleted (repo variable PAYSEND_OLD_OFF, ISO time). A dashboard
 # reminder recorded before this moment really went out, so that attempt gets no second message from us.
 OLD_OFF = datetime.datetime.fromisoformat(os.environ.get('PAYSEND_OLD_OFF') or '2100-01-01T00:00:00+00:00')
@@ -91,6 +100,25 @@ def arabic_first(c, female):
     if key(tok) in ('alaa', 'ala2', 'alaa2'):
         return 'آلاء' if female else 'علاء'
     return names().get(key(tok), '')
+
+
+def wait_first(ph):
+    """Arabic first name from the waitlist / offer sign-up with this phone, or ''."""
+    nm = G.waitlist_names().get(ph[-8:], '')
+    if not AR.search(nm) or J.is_junk(nm, ph):
+        return ''
+    return P.first_name({'first_name': '', 'full_name': nm})
+
+
+def latin_first(c):
+    """The Latin first name as written, capitalised («magdi» → «Magdi»); family words such as Al… skipped."""
+    parts = [p for p in re.sub(r'\s+', ' ', str(c.get('full_name') or c.get('first_name') or '')).strip().split(' ') if p]
+    if not parts:
+        return ''
+    tok = parts[1] if is_family(parts[0]) and len(parts) > 1 else parts[0]
+    if not re.fullmatch(r'[A-Za-z]{2,}', tok):
+        return ''
+    return tok[:1].upper() + tok[1:].lower()
 
 
 # ----------------------------------------------------------------------------- state
@@ -210,6 +238,60 @@ def backfill(now, st):
 
 
 # ----------------------------------------------------------------------------- main
+# ----------------------------------------------------------------------------- HOT: ready to pay and chatting (16/12)
+def gh(path, body):
+    req = urllib.request.Request('https://api.github.com/repos/' + PRIVATE_REPO + path, data=json.dumps(body).encode(),
+                                 headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                                          'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+                                          'Content-Type': 'application/json'}, method='POST')
+    with urllib.request.urlopen(req, timeout=45) as r:
+        return r.status
+
+
+def kw(t):
+    return t.astimezone(KW).strftime('%d/%m %H:%M')
+
+
+def hot_leads(now, subs, by, st):
+    """[(client_id, row)] — newest unpaid attempt HOT_MIN..HOT_MIN+HOT_WINDOW_MIN ago, nothing paid since, and a Gallabox
+    message FROM this phone in the HOT_REPLY_H hours before the attempt (or after it)."""
+    lo, hi = now - datetime.timedelta(minutes=HOT_MIN + HOT_WINDOW_MIN), now - datetime.timedelta(minutes=HOT_MIN)
+    cand, seen = [], set()
+    for s in sorted(subs, key=lambda s: P.when(s.get('created_at')), reverse=True):
+        cid = str(s.get('client_id'))
+        if s.get('payment_status') == 'Paid' or cid in seen or not (lo <= P.when(s.get('created_at')) <= hi):
+            continue
+        seen.add(cid)
+        t0 = P.when(s.get('created_at')) - datetime.timedelta(minutes=1)
+        if any(x.get('payment_status') == 'Paid' and P.when(x.get('created_at')) >= t0 for x in by.get(cid, [])):
+            continue
+        c = s.get('client_info') or {}
+        ph = P.digits(c.get('mobile_number'))
+        if mark('hot', cid) in st or P.is_test(c) or len(ph) < 8 or J.is_junk(c.get('full_name') or c.get('first_name'), ph):
+            continue
+        cand.append((cid, s, c, ph))
+    if not cand:
+        return []
+    rep = {}
+    for r in P.gateway_rows('replies', 2):
+        k, t = P.digits(r[1])[-8:], P.when(r[0])
+        if len(k) == 8 and t > rep.get(k, P.when(None)):
+            rep[k] = t
+    out = []
+    for cid, s, c, ph in cand:
+        t = P.when(s.get('created_at')); last = rep.get(ph[-8:])
+        if not last or last < t - datetime.timedelta(hours=HOT_REPLY_H):
+            continue
+        pk = s.get('package_info') or {}
+        usd = s.get('invoice_value_usd')
+        out.append((cid, {'name': str(c.get('full_name') or c.get('first_name') or ''), 'phone': ph,
+                          'pkg': str(pk.get('name_ar') or pk.get('name_en') or ''),
+                          'months': str(s.get('duration_months') or ''), 'method': str(s.get('payment_method') or ''),
+                          'usd': ('$%g' % float(usd)) if usd else '', 'status': str(s.get('payment_status') or ''),
+                          'attempt': kw(t), 'last': kw(last)}))
+    return out
+
+
 def self_test():
     """--test-self: send the «account only» men's template once to Samer's own number (secret PAYSEND_TEST_PHONE)."""
     ok = gb_send(TPL[('acct', 'M')], 'SAMER SAAD', P.digits(os.environ['PAYSEND_TEST_PHONE']), 'سامر')[0]
@@ -257,6 +339,25 @@ def main():
     log = []                                      # PaySent rows of this run
     per = {'tried': 0, 'acct': 0}
     gsrc = {'dash': 0, 'waitlist': 0, 'name': 0, 'unknown': 0}
+    nsrc = {'dash': 0, 'waitlist': 0, 'latin': 0, 'none': 0}
+    # HOT first: the alert must not wait for the WhatsApp sends below
+    n_hot, hot_note = 0, ''
+    try:
+        hot = hot_leads(now, subs, by, st)
+    except Exception as ex:
+        hot, hot_note = [], ' (check failed: %s)' % type(ex).__name__
+    if hot and not DRY and on('hot'):
+        try:
+            code = gh('/actions/workflows/%s/dispatches' % HOT_WF,
+                      {'ref': 'main', 'inputs': {'rows': json.dumps([r for _, r in hot], ensure_ascii=False)}})
+            if code in (200, 201, 204):
+                for cid, _ in hot:
+                    st[mark('hot', cid)] = now.isoformat()
+                save_state(st); n_hot = len(hot)
+            else:
+                hot_note = ' (dispatch HTTP %s)' % code
+        except Exception as ex:
+            hot_note = ' (dispatch failed: %s)' % type(ex).__name__
     for kind, cid, c in todo:
         n['due'] += 1
         m = mark(kind, cid)
@@ -272,12 +373,22 @@ def main():
         if ph.startswith('1') and len(ph) == 11:
             n['us'] += 1; continue
         # gender: dashboard → waitlist sign-up with this phone → Arabic first name; unknown → staff only (Samer 02/12)
-        g, src = G.resolve(c, arabic_first(c, False))
+        ar = arabic_first(c, False) or wait_first(ph)
+        g, src = G.resolve(c, ar)
         gsrc[src] += 1
         if not g:
             n['nogender'] += 1; continue
         female = g == 'F'
         fn = arabic_first(c, female)
+        if fn:
+            nsrc['dash'] += 1
+        else:
+            fn = wait_first(ph)
+            if fn:
+                nsrc['waitlist'] += 1
+            else:
+                fn = latin_first(c)
+                nsrc['latin' if fn else 'none'] += 1
         if not fn:
             n['noname'] += 1; continue
         if DRY:
@@ -303,6 +414,9 @@ def main():
     print('switches: tried=%s acct=%s' % (on('tried'), on('acct')))
     print('tried already reminded by the dashboard:', n_old)
     print('gender from: ' + ' · '.join(f'{k}: {v}' for k, v in gsrc.items()))
+    print('first name from: ' + ' · '.join(f'{k}: {v}' for k, v in nsrc.items()))
+    print('hot (ready to pay + chatting on Gallabox): found %d · e-mailed %d · switch %s%s'
+          % (len(hot), n_hot, on('hot'), hot_note))
     if DRY:
         print('waitlist numbers with a gender (lookup check):', len(G.waitlist()))
     print(' · '.join(f'{k}: {v}' for k, v in n.items()) + f' · tried: {per["tried"]} · acct: {per["acct"]}'

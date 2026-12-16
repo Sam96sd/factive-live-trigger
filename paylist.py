@@ -130,14 +130,26 @@ def gb_state(days):
     return m
 
 
+GB_DAYS = 7      # 16/12 (Samer): look back 7 days before the attempt (paysend's once-per-7-days rule), not 1
+
+
+def dm(t):
+    return t.astimezone(KW).strftime('%d/%m')
+
+
 def gb_label(m, phone, since):
-    """ردّ: he wrote to us since `since`; وصلته وما ردّ: our automatic message went out since then and did not fail."""
+    """ردّ: he wrote to us since `since`; وصلته وما ردّ: our automatic message went out since then and did not fail.
+    The date (Kuwait) of that reply / message goes with it: «جالابوكس: ردّ 12/12», «جالابوكس: وصلته 12/12 وما ردّ»."""
     x = m.get(digits(phone)[-8:]) or {}
     if x.get('rep') and x['rep'] >= since:
-        return GB_REPLIED
+        return GB_REPLIED + ' ' + dm(x['rep'])
     if x.get('sent') and x['sent'] >= since and x.get('st') != 'failed':
-        return GB_SENT
+        return 'جالابوكس: وصلته ' + dm(x['sent']) + ' وما ردّ'
     return GB_NONE
+
+
+def gb_kind(label):
+    return GB_REPLIED if label.startswith(GB_REPLIED) else GB_SENT if label.startswith('جالابوكس: وصلته') else label
 
 
 def is_test(c):
@@ -171,7 +183,7 @@ def main():
         by.setdefault(str(s.get('client_id')), []).append(s)
     rows, n_paid, n_test, n_nophone, n_junk = [], 0, 0, 0, 0
     try:
-        gbm = gb_state(KEEP_DAYS + 2)
+        gbm = gb_state(KEEP_DAYS + GB_DAYS + 1)
     except Exception as ex:
         print('gallabox state unavailable:', type(ex).__name__); gbm = None
     n_gb = {}
@@ -202,8 +214,8 @@ def main():
         else:
             status = 'سوّى حساب فقط — لم يصل لصفحة الدفع'
             ref = when(c.get('created_at'))
-        gb = gb_label(gbm, ph, ref - datetime.timedelta(days=1)) if gbm is not None else ''
-        n_gb[gb] = n_gb.get(gb, 0) + 1
+        gb = gb_label(gbm, ph, ref - datetime.timedelta(days=GB_DAYS)) if gbm is not None else ''
+        n_gb[gb_kind(gb)] = n_gb.get(gb_kind(gb), 0) + 1
         notes = []
         if not g:
             notes.append('⚠️ الجنس غير معروف — تأكد قبل الإرسال (الرسالة بصيغة المذكر)')
