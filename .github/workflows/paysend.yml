@@ -1,6 +1,6 @@
 name: Paysend (automatic WhatsApp to accounts that did not pay)
 
-# Samer 26/11/2026 (16/12: 35 → 15 min): «حاول يدفع» ~15 min after an unpaid payment attempt, «سوّى حساب فقط» 60 min after the account.
+# Samer 26/11/2026 (16/12: 35 → 15 min): «حاول يدفع» ~15 min after an unpaid payment attempt, «سوّى حساب فقط» 30 min after the account (60 until 18/12).
 # Main trigger: cron-job.org → workflow_dispatch every 10 minutes. The GitHub cron is only a backup.
 # Repeats are impossible: every send is recorded (as an HMAC) in .paysend-state.json, kept in the Actions cache.
 on:
