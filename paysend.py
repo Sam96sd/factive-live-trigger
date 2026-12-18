@@ -6,7 +6,7 @@ Replaces the dashboard's own reminder (Gallabox templates pending_payment_male/f
 with two plain messages that use the first name:
   • TRIED  — a subscription that is not Paid (Pending/Canceled/Expired), ~TRIED_MIN (15; 35 until 16/12) min after it was created
              → factive_paylist_tried_m / _f («شفت إنك حاولت تشترك وما اكتملت عملية الدفع…»).
-  • ACCT   — an account with no subscription at all, ACCT_MIN (60) min after it was created
+  • ACCT   — an account with no subscription at all, ACCT_MIN (30; 60 until 18/12) min after it was created
              → factive_paylist_acct_m / _f («شفت إنك سويت حساب بموقعنا وما كملت اشتراكك…»).
 Skipped: paid since, deleted/test accounts, no phone, US numbers (+1, Meta blocks marketing there).
 First name (16/12, Samer): Arabic from the dashboard / names_ar.json → else the Arabic name of the waitlist / offer
@@ -34,7 +34,7 @@ import gender as G             # resolve(): dashboard → waitlist by phone → 
 import junk as J               # fake name / number rules of the daily list (10/12/2026)
 
 TRIED_MIN = int(os.environ.get('PAYSEND_TRIED_MIN', '15'))   # 16/12 (Samer): 35 → 15
-ACCT_MIN = int(os.environ.get('PAYSEND_ACCT_MIN', '60'))
+ACCT_MIN = int(os.environ.get('PAYSEND_ACCT_MIN', '30'))    # 18/12 (Samer): 60 → 30
 WINDOW_MIN = int(os.environ.get('PAYSEND_WINDOW_MIN', '120'))
 KEEP_DAYS = 7
 HOT_MIN = int(os.environ.get('PAYSEND_HOT_MIN', '5'))        # give a payment in progress 5 min before alerting
