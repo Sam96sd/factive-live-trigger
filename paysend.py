@@ -9,6 +9,8 @@ with two plain messages that use the first name:
   • ACCT   — an account with no subscription at all, ACCT_MIN (30; 60 until 18/12) min after it was created
              → factive_paylist_acct_m / _f («شفت إنك سويت حساب بموقعنا وما كملت اشتراكك…»).
 Skipped: paid since, deleted/test accounts, no phone, US numbers (+1, Meta blocks marketing there).
+Open chat (22/12, Samer): a staff member or the person wrote on Gallabox in the last CHAT_H (3) hours → not sent, so the
+message never lands in the middle of a chat. Looked up again on every run; if the lookup fails, nothing is sent in that run.
 First name (16/12, Samer): Arabic from the dashboard / names_ar.json → else the Arabic name of the waitlist / offer
 sign-up with the same phone → else the Latin first name as written («Magdi»). Until 16/12 a Latin name got nothing.
 HOT (16/12, Samer): a payment attempt by someone who wrote to us on Gallabox in the HOT_REPLY_H (24) hours before it →
@@ -36,6 +38,7 @@ import junk as J               # fake name / number rules of the daily list (10/
 TRIED_MIN = int(os.environ.get('PAYSEND_TRIED_MIN', '15'))   # 16/12 (Samer): 35 → 15
 ACCT_MIN = int(os.environ.get('PAYSEND_ACCT_MIN', '30'))    # 18/12 (Samer): 60 → 30
 WINDOW_MIN = int(os.environ.get('PAYSEND_WINDOW_MIN', '120'))
+CHAT_H = float(os.environ.get('PAYSEND_CHAT_H') or '3')      # 22/12 (Samer): open chat = a message in the last 3 h
 KEEP_DAYS = 7
 HOT_MIN = int(os.environ.get('PAYSEND_HOT_MIN', '5'))        # give a payment in progress 5 min before alerting
 HOT_WINDOW_MIN = 120
@@ -292,6 +295,29 @@ def hot_leads(now, subs, by, st):
     return out
 
 
+def open_chats(now):
+    """last 8 digits of everybody with a Gallabox message in the last CHAT_H hours: from the person (Replies) or from a
+    staff member (StaffSent; bot, templates and our own API sends don't count)."""
+    since, out, conv = now - datetime.timedelta(hours=CHAT_H), set(), {}
+    for r in P.gateway_rows('replies', 2):
+        k = P.digits(r[1])[-8:]
+        if len(k) != 8:
+            continue
+        if len(r) > 4 and r[4]:
+            conv[str(r[4])] = k
+        if P.when(r[0]) >= since:
+            out.add(k)
+    q = urllib.parse.urlencode({'key': os.environ['GATEWAY_KEY'], 'mode': 'staffsent', 'hours': CHAT_H})
+    j = json.loads(P.http(os.environ['GATEWAY_URL'] + '?' + q, timeout=120)[1])
+    if j.get('error') or 'rows' not in j:
+        raise RuntimeError('staffsent')
+    for t, k, c in j['rows']:
+        k = k if len(k) == 8 else conv.get(c, '')
+        if k and P.when(t) >= since:
+            out.add(k)
+    return out
+
+
 def self_test():
     """--test-self: send the «account only» men's template once to Samer's own number (secret PAYSEND_TEST_PHONE)."""
     ok = gb_send(TPL[('acct', 'M')], 'SAMER SAAD', P.digits(os.environ['PAYSEND_TEST_PHONE']), 'سامر')[0]
@@ -335,7 +361,7 @@ def main():
         if lo <= P.when(c.get('created_at')) <= hi and not by.get(cid):
             todo.append(('acct', cid, c))
 
-    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'fake', 'us', 'nogender', 'noname', 'off', 'sent', 'failed')}
+    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'fake', 'us', 'chat', 'chatfail', 'nogender', 'noname', 'off', 'sent', 'failed')}
     log = []                                      # PaySent rows of this run
     per = {'tried': 0, 'acct': 0}
     gsrc = {'dash': 0, 'waitlist': 0, 'name': 0, 'unknown': 0}
@@ -358,6 +384,7 @@ def main():
                 hot_note = ' (dispatch HTTP %s)' % code
         except Exception as ex:
             hot_note = ' (dispatch failed: %s)' % type(ex).__name__
+    chats = None                                  # read only when somebody is really due; False = lookup failed
     for kind, cid, c in todo:
         n['due'] += 1
         m = mark(kind, cid)
@@ -372,6 +399,15 @@ def main():
             n['fake'] += 1; continue
         if ph.startswith('1') and len(ph) == 11:
             n['us'] += 1; continue
+        if chats is None:
+            try:
+                chats = open_chats(now)
+            except Exception as ex:
+                chats = False; print('open-chat lookup failed, nothing sent in this run:', type(ex).__name__)
+        if chats is False:                                  # not marked → the next run (10 min) tries again
+            n['chatfail'] += 1; continue
+        if ph[-8:] in chats:
+            n['chat'] += 1; continue
         # gender: dashboard → waitlist sign-up with this phone → Arabic first name; unknown → staff only (Samer 02/12)
         ar = arabic_first(c, False) or wait_first(ph)
         g, src = G.resolve(c, ar)
@@ -419,6 +455,7 @@ def main():
           % (len(hot), n_hot, on('hot'), hot_note))
     if DRY:
         print('waitlist numbers with a gender (lookup check):', len(G.waitlist()))
+        print('open chats in the last %g h (lookup check):' % CHAT_H, len(open_chats(now)))
     print(' · '.join(f'{k}: {v}' for k, v in n.items()) + f' · tried: {per["tried"]} · acct: {per["acct"]}'
           + (' (dry run: would send)' if DRY else ''))
     return 1 if n['failed'] else 0
