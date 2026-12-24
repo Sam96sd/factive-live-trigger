@@ -9,13 +9,15 @@ with two plain messages that use the first name:
   • ACCT   — an account with no subscription at all, ACCT_MIN (30; 60 until 18/12) min after it was created
              → factive_paylist_acct_m / _f («شفت إنك سويت حساب بموقعنا وما كملت اشتراكك…»).
 Skipped: paid since, deleted/test accounts, no phone, US numbers (+1, Meta blocks marketing there).
-Open chat (22/12, Samer): a staff member or the person wrote on Gallabox in the last CHAT_H (3) hours → not sent, so the
-message never lands in the middle of a chat. Looked up again on every run; if the lookup fails, nothing is sent in that run.
+Contact rule (25/12, Samer; before: open Gallabox chat in the last 3 h, 22/12): any contact in the last CONTACT_DAYS (7) days
+→ no automatic message, the staff get an e-mail instead (HOT below). Contact = a staff member wrote on Gallabox, the person
+wrote on Gallabox, or a staff member marked «أرسلت» in مِرسال (WhatsApp Business). Looked up again on every run; if any of
+the lookups fails, nothing is sent in that run. Not visible: chats started by hand on a phone, outside مِرسال.
 First name (16/12, Samer): Arabic from the dashboard / names_ar.json → else the Arabic name of the waitlist / offer
 sign-up with the same phone → else the Latin first name as written («Magdi»). Until 16/12 a Latin name got nothing.
-HOT (16/12, Samer): a payment attempt by someone who wrote to us on Gallabox in the HOT_REPLY_H (24) hours before it →
-one e-mail to customer service within ~HOT_MIN-15 min (private repo workflow hot-pay.yml, CS_MAIL_TO), so they carry on
-in the open Gallabox chat. Once per person per 7 days. Switch: repo variable PAYSEND_HOT ('1').
+HOT (16/12, Samer; widened 25/12): someone with a contact (rule above) tries to pay without finishing (after HOT_MIN min) or
+opens an account without subscribing (after ACCT_MIN min) → one e-mail to customer service (private repo workflow
+hot-pay.yml, CS_MAIL_TO), so they carry on in the same chat. Once per person and kind per 7 days. Switch: PAYSEND_HOT ('1').
 Rejected (24/12): Gallabox answers HTTP 421 for one person (seen on a contact whose «Marketing Opt-In» is No) → that person
 is not tried again for KEEP_DAYS days and stays with the staff list. The run is red only if the reason isn't opt-in.
 Gender (02/12/2026): most new accounts have none → gender.resolve() (dashboard, then the waitlist sign-up with the
@@ -40,11 +42,10 @@ import junk as J               # fake name / number rules of the daily list (10/
 TRIED_MIN = int(os.environ.get('PAYSEND_TRIED_MIN', '15'))   # 16/12 (Samer): 35 → 15
 ACCT_MIN = int(os.environ.get('PAYSEND_ACCT_MIN', '30'))    # 18/12 (Samer): 60 → 30
 WINDOW_MIN = int(os.environ.get('PAYSEND_WINDOW_MIN', '120'))
-CHAT_H = float(os.environ.get('PAYSEND_CHAT_H') or '3')      # 22/12 (Samer): open chat = a message in the last 3 h
+CONTACT_DAYS = int(os.environ.get('PAYSEND_CONTACT_DAYS') or '7')   # 25/12 (Samer): any contact in the last week
 KEEP_DAYS = 7
 HOT_MIN = int(os.environ.get('PAYSEND_HOT_MIN', '5'))        # give a payment in progress 5 min before alerting
 HOT_WINDOW_MIN = 120
-HOT_REPLY_H = 24
 PRIVATE_REPO, HOT_WF = 'Sam96sd/factive-daily-cloud', 'hot-pay.yml'
 KW = datetime.timezone(datetime.timedelta(hours=3))
 # When the dashboard's old reminder templates were deleted (repo variable PAYSEND_OLD_OFF, ISO time). A dashboard
@@ -56,6 +57,11 @@ GB_API = 'https://server.gallabox.com/devapi'
 NAMES_URL = 'https://sam96sd.github.io/WhatsAppSendingTool/names_ar.json'
 TPL = {('tried', 'M'): 'factive_paylist_tried_m', ('tried', 'F'): 'factive_paylist_tried_f',
        ('acct', 'M'): 'factive_paylist_acct_m', ('acct', 'F'): 'factive_paylist_acct_f'}
+# مِرسال («أرسلت» marks). The key is public by design (it is in the public مِرسال page) and opens only the marks tab.
+# '' = the customer-service file; the others are the staff's own lists (LIST_SHEETS in مِرسال's index.html — keep in step).
+MIRSAL_MK = 'mk_Y6gVj4W0oo3qFAmcqocTjKOk'
+MIRSAL_LISTS = ('', '1Pdml4S2JB-Cj9pKgSZGzBcOrojgYLl-c2uzt5Fyi-i0', '1gcb93qB4WVajjLMJ9rwbHsKlmGlGHaJqdLxGS21XlU4',
+                '1eDL10t4KJ1jme6pPuqCxXXS45POI5Dv5WwKV-0XhSEE')
 AR = re.compile(r'[؀-ۿ]')
 
 
@@ -279,11 +285,67 @@ def kw(t):
     return t.astimezone(KW).strftime('%d/%m %H:%M')
 
 
-def hot_leads(now, subs, by, st):
-    """[(client_id, row)] — newest unpaid attempt HOT_MIN..HOT_MIN+HOT_WINDOW_MIN ago, nothing paid since, and a Gallabox
-    message FROM this phone in the HOT_REPLY_H hours before the attempt (or after it)."""
+def contacts(now):
+    """last 8 digits → {'cust': time, 'staff': time, 'mirsal': (time, staff name)} = newest contact of each sort in the last
+    CONTACT_DAYS days. Gallabox: from the person (Replies) or from a staff member (StaffSent; bot, templates and our own API
+    sends don't count). مِرسال: «أرسلت» marks. Raises if any source can't be read (then nothing is sent)."""
+    since, out, conv = now - datetime.timedelta(days=CONTACT_DAYS), {}, {}
+
+    def put(k, sort, t, who=None):
+        old = out.setdefault(k, {}).get(sort)
+        if old is None or t > (old[0] if who is not None else old):
+            out[k][sort] = (t, who) if who is not None else t
+
+    n = {'cust': 0, 'staff': 0, 'staff without number': 0, 'mirsal': 0}
+    for r in P.gateway_rows('replies', CONTACT_DAYS + 1):
+        k, t = P.digits(r[1])[-8:], P.when(r[0])
+        if len(k) != 8:
+            continue
+        if len(r) > 4 and r[4]:
+            conv[str(r[4])] = k
+        if t >= since:
+            put(k, 'cust', t); n['cust'] += 1
+    q = urllib.parse.urlencode({'key': os.environ['GATEWAY_KEY'], 'mode': 'staffsent', 'hours': CONTACT_DAYS * 24})
+    j = json.loads(P.http(os.environ['GATEWAY_URL'] + '?' + q, timeout=120)[1])
+    if j.get('error') or 'rows' not in j:
+        raise RuntimeError('staffsent')
+    oldest = now
+    for t, k, c in j['rows']:
+        k, t = k if len(k) == 8 else conv.get(c, ''), P.when(t)
+        oldest = min(oldest, t)
+        if not k:
+            n['staff without number'] += 1
+        elif t >= since:
+            put(k, 'staff', t); n['staff'] += 1
+    for ls in MIRSAL_LISTS:
+        q = {'mk': MIRSAL_MK, 'mode': 'marks', 'days': CONTACT_DAYS + 1}
+        if ls:
+            q['ls'] = ls
+        j = json.loads(P.http(os.environ['GATEWAY_URL'] + '?' + urllib.parse.urlencode(q), timeout=120)[1])
+        if not j.get('ok') or not isinstance(j.get('marks'), dict):
+            raise RuntimeError('mirsal')
+        for k, m in j['marks'].items():
+            if m[0] == 'sent' and len(k) == 8 and P.when(m[3]) >= since:
+                put(k, 'mirsal', P.when(m[3]), str(m[1] or '')); n['mirsal'] += 1
+    # the gateway returns at most the last 3000 StaffSent rows: «staff since» far below CONTACT_DAYS days = raise that limit
+    print('contacts in the last %d days: people %d · ' % (CONTACT_DAYS, len(out)) + ' · '.join(f'{k}: {v}' for k, v in n.items())
+          + ' · staff since %.1f days' % ((now - oldest).total_seconds() / 86400))
+    return {k: v for k, v in out.items() if v}
+
+
+def hot_leads(now, subs, by, st, clients=(), book=None):
+    """[(state mark, row)] — people with a contact in the last CONTACT_DAYS days who tried to pay HOT_MIN..HOT_MIN+HOT_WINDOW_MIN
+    ago (newest attempt, nothing paid since), or opened an account ACCT_MIN..ACCT_MIN+WINDOW_MIN ago without subscribing.
+    book() → the contacts; called only when there is somebody to check."""
     lo, hi = now - datetime.timedelta(minutes=HOT_MIN + HOT_WINDOW_MIN), now - datetime.timedelta(minutes=HOT_MIN)
     cand, seen = [], set()
+
+    def add(kind, cid, s, c, at):
+        m, ph = mark('hot' if kind == 'tried' else 'hotacct', cid), P.digits(c.get('mobile_number'))
+        if m in st or P.is_test(c) or len(ph) < 8 or J.is_junk(c.get('full_name') or c.get('first_name'), ph):
+            return
+        cand.append((m, kind, cid, s, c, ph, P.when(at)))
+
     for s in sorted(subs, key=lambda s: P.when(s.get('created_at')), reverse=True):
         cid = str(s.get('client_id'))
         if s.get('payment_status') == 'Paid' or cid in seen or not (lo <= P.when(s.get('created_at')) <= hi):
@@ -292,53 +354,31 @@ def hot_leads(now, subs, by, st):
         t0 = P.when(s.get('created_at')) - datetime.timedelta(minutes=1)
         if any(x.get('payment_status') == 'Paid' and P.when(x.get('created_at')) >= t0 for x in by.get(cid, [])):
             continue
-        c = s.get('client_info') or {}
-        ph = P.digits(c.get('mobile_number'))
-        if mark('hot', cid) in st or P.is_test(c) or len(ph) < 8 or J.is_junk(c.get('full_name') or c.get('first_name'), ph):
-            continue
-        cand.append((cid, s, c, ph))
+        add('tried', cid, s, s.get('client_info') or {}, s.get('created_at'))
+    lo, hi = now - datetime.timedelta(minutes=ACCT_MIN + WINDOW_MIN), now - datetime.timedelta(minutes=ACCT_MIN)
+    for c in clients:
+        cid = str(c.get('_id'))
+        if lo <= P.when(c.get('created_at')) <= hi and not by.get(cid):
+            add('acct', cid, {}, c, c.get('created_at'))
     if not cand:
         return []
-    rep = {}
-    for r in P.gateway_rows('replies', 2):
-        k, t = P.digits(r[1])[-8:], P.when(r[0])
-        if len(k) == 8 and t > rep.get(k, P.when(None)):
-            rep[k] = t
+    book = book() if book else contacts(now)
     out = []
-    for cid, s, c, ph in cand:
-        t = P.when(s.get('created_at')); last = rep.get(ph[-8:])
-        if not last or last < t - datetime.timedelta(hours=HOT_REPLY_H):
+    for m, kind, cid, s, c, ph, at in cand:
+        b = book.get(ph[-8:])
+        if not b:
             continue
         pk = s.get('package_info') or {}
         usd = s.get('invoice_value_usd')
-        out.append((cid, {'name': str(c.get('full_name') or c.get('first_name') or ''), 'phone': ph,
-                          'pkg': str(pk.get('name_ar') or pk.get('name_en') or ''),
-                          'months': str(s.get('duration_months') or ''), 'method': str(s.get('payment_method') or ''),
-                          'usd': ('$%g' % float(usd)) if usd else '', 'status': str(s.get('payment_status') or ''),
-                          'attempt': kw(t), 'last': kw(last)}))
-    return out
-
-
-def open_chats(now):
-    """last 8 digits of everybody with a Gallabox message in the last CHAT_H hours: from the person (Replies) or from a
-    staff member (StaffSent; bot, templates and our own API sends don't count)."""
-    since, out, conv = now - datetime.timedelta(hours=CHAT_H), set(), {}
-    for r in P.gateway_rows('replies', 2):
-        k = P.digits(r[1])[-8:]
-        if len(k) != 8:
-            continue
-        if len(r) > 4 and r[4]:
-            conv[str(r[4])] = k
-        if P.when(r[0]) >= since:
-            out.add(k)
-    q = urllib.parse.urlencode({'key': os.environ['GATEWAY_KEY'], 'mode': 'staffsent', 'hours': CHAT_H})
-    j = json.loads(P.http(os.environ['GATEWAY_URL'] + '?' + q, timeout=120)[1])
-    if j.get('error') or 'rows' not in j:
-        raise RuntimeError('staffsent')
-    for t, k, c in j['rows']:
-        k = k if len(k) == 8 else conv.get(c, '')
-        if k and P.when(t) >= since:
-            out.add(k)
+        mir = b.get('mirsal')
+        out.append((m, {'kind': kind, 'name': str(c.get('full_name') or c.get('first_name') or ''), 'phone': ph,
+                        'pkg': str(pk.get('name_ar') or pk.get('name_en') or ''),
+                        'months': str(s.get('duration_months') or ''), 'method': str(s.get('payment_method') or ''),
+                        'usd': ('$%g' % float(usd)) if usd else '', 'status': str(s.get('payment_status') or ''),
+                        'attempt': kw(at), 'last': kw(b['cust']) if b.get('cust') else '',
+                        'staff': kw(b['staff']) if b.get('staff') else '',
+                        'mirsal': kw(mir[0]) if mir else '', 'mirsal_who': mir[1] if mir else '',
+                        'auto': any(mark(x, cid) in st for x in ('tried', 'acct'))}))
     return out
 
 
@@ -385,16 +425,28 @@ def main():
         if lo <= P.when(c.get('created_at')) <= hi and not by.get(cid):
             todo.append(('acct', cid, c))
 
-    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'fake', 'us', 'chat', 'chatfail', 'nogender', 'noname', 'off', 'sent', 'rejected', 'failed')}
+    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'fake', 'us', 'contact', 'contactfail', 'nogender', 'noname', 'off', 'sent', 'rejected', 'failed')}
     n_unk = 0                                     # rejected for a reason we don't know → the run ends red, once
     log = []                                      # PaySent rows of this run
     per = {'tried': 0, 'acct': 0}
     gsrc = {'dash': 0, 'waitlist': 0, 'name': 0, 'unknown': 0}
     nsrc = {'dash': 0, 'waitlist': 0, 'latin': 0, 'none': 0}
     # HOT first: the alert must not wait for the WhatsApp sends below
+    memo = {}                                     # contacts are read once per run, only when somebody needs the check
+
+    def book():
+        if 'v' not in memo:
+            try:
+                memo['v'] = contacts(now)
+            except Exception as ex:
+                memo['v'] = None; print('contact lookup failed, nothing sent in this run:', type(ex).__name__)
+        if memo['v'] is None:
+            raise RuntimeError('contacts')
+        return memo['v']
+
     n_hot, hot_note = 0, ''
     try:
-        hot = hot_leads(now, subs, by, st)
+        hot = hot_leads(now, subs, by, st, clients, book)
     except Exception as ex:
         hot, hot_note = [], ' (check failed: %s)' % type(ex).__name__
     if hot and not DRY and on('hot'):
@@ -402,14 +454,13 @@ def main():
             code = gh('/actions/workflows/%s/dispatches' % HOT_WF,
                       {'ref': 'main', 'inputs': {'rows': json.dumps([r for _, r in hot], ensure_ascii=False)}})
             if code in (200, 201, 204):
-                for cid, _ in hot:
-                    st[mark('hot', cid)] = now.isoformat()
+                for m, _ in hot:
+                    st[m] = now.isoformat()
                 save_state(st); n_hot = len(hot)
             else:
                 hot_note = ' (dispatch HTTP %s)' % code
         except Exception as ex:
             hot_note = ' (dispatch failed: %s)' % type(ex).__name__
-    chats = None                                  # read only when somebody is really due; False = lookup failed
     for kind, cid, c in todo:
         n['due'] += 1
         m = mark(kind, cid)
@@ -424,15 +475,12 @@ def main():
             n['fake'] += 1; continue
         if ph.startswith('1') and len(ph) == 11:
             n['us'] += 1; continue
-        if chats is None:
-            try:
-                chats = open_chats(now)
-            except Exception as ex:
-                chats = False; print('open-chat lookup failed, nothing sent in this run:', type(ex).__name__)
-        if chats is False:                                  # not marked → the next run (10 min) tries again
-            n['chatfail'] += 1; continue
-        if ph[-8:] in chats:
-            n['chat'] += 1; continue
+        try:
+            known = ph[-8:] in book()
+        except Exception:                                   # not marked → the next run (10 min) tries again
+            n['contactfail'] += 1; continue
+        if known:                                           # the staff are on it (HOT e-mail), nothing automatic
+            n['contact'] += 1; continue
         # gender: dashboard → waitlist sign-up with this phone → Arabic first name; unknown → staff only (Samer 02/12)
         ar = arabic_first(c, False) or wait_first(ph)
         g, src = G.resolve(c, ar)
@@ -479,11 +527,14 @@ def main():
     print('tried already reminded by the dashboard:', n_old)
     print('gender from: ' + ' · '.join(f'{k}: {v}' for k, v in gsrc.items()))
     print('first name from: ' + ' · '.join(f'{k}: {v}' for k, v in nsrc.items()))
-    print('hot (ready to pay + chatting on Gallabox): found %d · e-mailed %d · switch %s%s'
+    print('hot (in contact + did not finish, e-mail to staff): found %d · e-mailed %d · switch %s%s'
           % (len(hot), n_hot, on('hot'), hot_note))
     if DRY:
         print('waitlist numbers with a gender (lookup check):', len(G.waitlist()))
-        print('open chats in the last %g h (lookup check):' % CHAT_H, len(open_chats(now)))
+        try:
+            book()                                          # prints the counts of every source
+        except Exception:
+            pass
     print(' · '.join(f'{k}: {v}' for k, v in n.items()) + f' · tried: {per["tried"]} · acct: {per["acct"]}'
           + (' (dry run: would send)' if DRY else ''))
     return 1 if n['failed'] or n_unk else 0
