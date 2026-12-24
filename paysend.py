@@ -16,6 +16,8 @@ sign-up with the same phone → else the Latin first name as written («Magdi»)
 HOT (16/12, Samer): a payment attempt by someone who wrote to us on Gallabox in the HOT_REPLY_H (24) hours before it →
 one e-mail to customer service within ~HOT_MIN-15 min (private repo workflow hot-pay.yml, CS_MAIL_TO), so they carry on
 in the open Gallabox chat. Once per person per 7 days. Switch: repo variable PAYSEND_HOT ('1').
+Rejected (24/12): Gallabox answers HTTP 421 for one person (seen on a contact whose «Marketing Opt-In» is No) → that person
+is not tried again for KEEP_DAYS days and stays with the staff list. The run is red only if the reason isn't opt-in.
 Gender (02/12/2026): most new accounts have none → gender.resolve() (dashboard, then the waitlist sign-up with the
 same phone, then the Arabic first name). Still unknown → not sent automatically (staff list only).
 One message of each kind per person per KEEP_DAYS (7) days.
@@ -144,6 +146,21 @@ def mark(kind, cid):
 
 
 # ----------------------------------------------------------------------------- gallabox
+# The log is public: of a rejection text only these words are printed, so a name or number can never appear.
+SAFE = set('''contact recipient user customer number phone invalid valid not no is has have been does did cannot can to for from
+opt opted optin optout in out marketing consent message messages template templates allowed permitted blocked block limit
+exceeded reached credit credits balance insufficient plan subscription channel conversation window closed whatsapp error
+code account disabled paused rejected unsubscribed subscribed failed send sending misdirected request duplicate already
+exists found missing required country'''.split())
+
+
+def reject_reason(txt):
+    """(kind, words): kind 'optin' or 'unknown'; words = the allow-listed words of the answer only."""
+    low = re.sub(r'([a-z])([A-Z])', r'\1 \2', txt or '').lower()
+    kind = 'optin' if re.search(r'\bopt(ed|s)?[\s_-]*(in|out)\b|unsubscribed', low) else 'unknown'
+    return kind, ' '.join([w for w in re.findall(r'[a-z]+', low) if w in SAFE][:30])
+
+
 def gb_send(tpl, name, phone, fn):
     body = {'channelId': os.environ['GB_CHANNEL_ID'], 'channelType': 'whatsapp',
             'recipient': {'name': name or fn, 'phone': phone},
@@ -160,6 +177,13 @@ def gb_send(tpl, name, phone, fn):
                 j = {}
             return ok, str(j.get('id') or ''), str(j.get('status') or 'accepted').lower()
     except urllib.error.HTTPError as e:
+        if e.code == 421:                         # this person is refused, not a fault of the run
+            try:
+                kind, words = reject_reason(e.read().decode('utf-8', 'replace'))
+            except Exception:
+                kind, words = 'unknown', ''
+            print('gallabox http 421 · reason: %s · words: %s' % (kind, words or '-'))
+            return False, '', 'rejected-' + kind
         print('gallabox http', e.code)            # status code only
         return False, '', ''
 
@@ -361,7 +385,8 @@ def main():
         if lo <= P.when(c.get('created_at')) <= hi and not by.get(cid):
             todo.append(('acct', cid, c))
 
-    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'fake', 'us', 'chat', 'chatfail', 'nogender', 'noname', 'off', 'sent', 'failed')}
+    n = {k: 0 for k in ('due', 'already', 'test', 'nophone', 'fake', 'us', 'chat', 'chatfail', 'nogender', 'noname', 'off', 'sent', 'rejected', 'failed')}
+    n_unk = 0                                     # rejected for a reason we don't know → the run ends red, once
     log = []                                      # PaySent rows of this run
     per = {'tried': 0, 'acct': 0}
     gsrc = {'dash': 0, 'waitlist': 0, 'name': 0, 'unknown': 0}
@@ -388,7 +413,7 @@ def main():
     for kind, cid, c in todo:
         n['due'] += 1
         m = mark(kind, cid)
-        if m in st:
+        if m in st or mark('rej', cid) in st:
             n['already'] += 1; continue
         if P.is_test(c):
             n['test'] += 1; continue
@@ -436,6 +461,9 @@ def main():
             st[m] = now.isoformat(); save_state(st)        # saved after every send, so a crash can't cause a repeat
             n['sent'] += 1; per[kind] += 1
             log.append([iso(now), ph, kind, gst or 'accepted', gid])
+        elif gst.startswith('rejected'):
+            st[mark('rej', cid)] = now.isoformat(); save_state(st)      # both kinds, KEEP_DAYS days
+            n['rejected'] += 1; n_unk += gst != 'rejected-optin'
         else:
             n['failed'] += 1
     save_state(st)
@@ -458,7 +486,7 @@ def main():
         print('open chats in the last %g h (lookup check):' % CHAT_H, len(open_chats(now)))
     print(' · '.join(f'{k}: {v}' for k, v in n.items()) + f' · tried: {per["tried"]} · acct: {per["acct"]}'
           + (' (dry run: would send)' if DRY else ''))
-    return 1 if n['failed'] else 0
+    return 1 if n['failed'] or n_unk else 0
 
 
 if __name__ == '__main__':

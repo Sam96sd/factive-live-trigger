@@ -14,6 +14,7 @@ Every 10 minutes (cron-job.org job 8949249 → `paysend.yml`; GitHub cron backup
 - «حاول يدفع»: an unpaid subscription, ~15 min after it was created (35 until 16/12) → Gallabox `factive_paylist_tried_m/_f`.
 - «سوّى حساب فقط»: an account with no subscription, 30 min after it was created (60 until 18/12) → `factive_paylist_acct_m/_f`.
 Not sent while a chat is open: a staff or customer message on Gallabox in the last 3 h (22/12, `PAYSEND_CHAT_H`, gateway `mode=staffsent`).
+Refused by Gallabox (HTTP 421, e.g. the contact's Marketing Opt-In is No): not retried for 7 days; the log shows a safe reason only (24/12).
 One of each per person per 7 days. Sent-state = HMACs in the Actions cache (never committed). Prints counts only.
 Switches (repo variables): `PAYSEND_TRIED`, `PAYSEND_ACCT` ('1' = send). Variable `GB_CHANNEL_ID`.
 Extra secrets: `GB_API_KEY`, `GB_API_SECRET` (same values as in factive-daily-cloud). Arabic first names come from
